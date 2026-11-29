@@ -6,6 +6,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -26,6 +28,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -36,9 +39,14 @@ import android.widget.TextView;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
@@ -74,6 +82,7 @@ public class MainActivity extends Activity {
 
     private SharedPreferences prefs;
     private TextView timeView, dateView, trackView, artistView, hintView;
+    private TextView idleStatusView; // only exists while the settings dialog is open
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
@@ -134,7 +143,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        prefs = getSharedPreferences("night_clock", MODE_PRIVATE);
+        prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE);
 
         // Keep the screen on, but as dark as possible
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -197,6 +206,7 @@ public class MainActivity extends Activity {
         handler.post(tick);
         connectMedia();
         hideSystemUi();
+        updateIdleStatus();
     }
 
     @Override
@@ -246,6 +256,8 @@ public class MainActivity extends Activity {
         artistView.setTextColor(textColor);
     }
 
+    // ---- Settings dialogs ----
+
     private TextView label(String s) {
         TextView t = new TextView(this);
         t.setText(s);
@@ -292,6 +304,30 @@ public class MainActivity extends Activity {
         return hs;
     }
 
+    private void showDialogWindow(Dialog dlg, View content) {
+        dlg.setContentView(content);
+        dlg.show();
+        Window w = dlg.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(0xFF202020));
+            w.setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.8),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    private boolean idleServiceEnabled() {
+        String flat = Settings.Secure.getString(getContentResolver(), "enabled_accessibility_services");
+        return flat != null && flat.contains(getPackageName());
+    }
+
+    private void updateIdleStatus() {
+        if (idleStatusView == null) return;
+        idleStatusView.setText(idleServiceEnabled()
+                ? "Служба автозапуска включена."
+                : "Служба автозапуска выключена. Нажмите кнопку ниже и включите Night Clock "
+                + "в списке специальных возможностей.");
+    }
+
     private void openSettings() {
         final Dialog dlg = new Dialog(this);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -333,6 +369,72 @@ public class MainActivity extends Activity {
         box.addView(label("Цвет даты и названия трека"));
         box.addView(colorRow(KEY_TEXT_COLOR, DEFAULT_TEXT_COLOR));
 
+        // Autostart after inactivity
+        box.addView(label("Автозапуск после бездействия"));
+
+        CheckBox enable = new CheckBox(this);
+        enable.setText("Показывать часы после бездействия");
+        enable.setTextColor(Color.WHITE);
+        enable.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        enable.setChecked(prefs.getBoolean(Prefs.IDLE_ENABLED, false));
+        enable.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean(Prefs.IDLE_ENABLED, checked).apply();
+            updateIdleStatus();
+        });
+        box.addView(enable);
+
+        HorizontalScrollView minsScroll = new HorizontalScrollView(this);
+        RadioGroup mins = new RadioGroup(this);
+        mins.setOrientation(LinearLayout.HORIZONTAL);
+        int[] options = {1, 2, 5, 10, 15, 30};
+        int[] minIds = new int[options.length];
+        int curMin = prefs.getInt(Prefs.IDLE_MINUTES, 5);
+        int curIdx = 2;
+        for (int i = 0; i < options.length; i++) {
+            RadioButton rb = new RadioButton(this);
+            minIds[i] = View.generateViewId();
+            rb.setId(minIds[i]);
+            rb.setTag(options[i]);
+            rb.setText(options[i] + " мин");
+            rb.setTextColor(Color.WHITE);
+            rb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+            mins.addView(rb);
+            if (options[i] == curMin) curIdx = i;
+        }
+        mins.check(minIds[curIdx]);
+        mins.setOnCheckedChangeListener((g, id) -> {
+            View v = g.findViewById(id);
+            if (v != null) {
+                prefs.edit().putInt(Prefs.IDLE_MINUTES, (Integer) v.getTag()).apply();
+            }
+        });
+        minsScroll.addView(mins);
+        box.addView(minsScroll);
+
+        idleStatusView = new TextView(this);
+        idleStatusView.setTextColor(0xFFBBBBBB);
+        idleStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        idleStatusView.setPadding(0, dp(8), 0, dp(4));
+        box.addView(idleStatusView);
+        updateIdleStatus();
+
+        Button accBtn = new Button(this);
+        accBtn.setText("Включить службу в настройках");
+        accBtn.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            } catch (Exception e) {
+                idleStatusView.setText("Экран специальных возможностей недоступен на этой прошивке. "
+                        + "Службу нужно включать через ADB.");
+            }
+        });
+        box.addView(accBtn);
+
+        Button exclBtn = new Button(this);
+        exclBtn.setText("Не показывать поверх этих приложений…");
+        exclBtn.setOnClickListener(v -> openExclusions());
+        box.addView(exclBtn);
+
         // Buttons
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
@@ -358,16 +460,84 @@ public class MainActivity extends Activity {
         buttons.addView(done, bp);
         box.addView(buttons);
 
-        dlg.setContentView(scroll);
-        dlg.setOnDismissListener(d -> hideSystemUi());
-        dlg.show();
+        dlg.setOnDismissListener(d -> {
+            idleStatusView = null;
+            hideSystemUi();
+        });
+        showDialogWindow(dlg, scroll);
+    }
 
-        Window w = dlg.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawable(new ColorDrawable(0xFF202020));
-            w.setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.8),
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
+    private void openExclusions() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        PackageManager pm = getPackageManager();
+        Intent main = new Intent(Intent.ACTION_MAIN);
+        main.addCategory(Intent.CATEGORY_LAUNCHER);
+
+        // package -> label (one row per app)
+        Map<String, String> apps = new LinkedHashMap<>();
+        for (ResolveInfo ri : pm.queryIntentActivities(main, 0)) {
+            String pkg = ri.activityInfo.packageName;
+            if (!pkg.equals(getPackageName()) && !apps.containsKey(pkg)) {
+                apps.put(pkg, String.valueOf(ri.loadLabel(pm)));
+            }
         }
+        List<Map.Entry<String, String>> entries = new ArrayList<>(apps.entrySet());
+        Collections.sort(entries, (a, b) -> a.getValue().compareToIgnoreCase(b.getValue()));
+
+        final Set<String> chosen = new HashSet<>();
+        Set<String> saved = prefs.getStringSet(Prefs.EXCLUDED, null);
+        if (saved != null) chosen.addAll(saved);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(14), dp(20), dp(14));
+        scroll.addView(box);
+
+        box.addView(label("Не показывать часы поверх:"));
+
+        TextView note = new TextView(this);
+        note.setText("Навигация и камера отмечены автоматически. Отметьте также видео и другие "
+                + "приложения, поверх которых часы появляться не должны.");
+        note.setTextColor(0xFFBBBBBB);
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        box.addView(note);
+
+        for (Map.Entry<String, String> e : entries) {
+            final String pkg = e.getKey();
+            CheckBox cb = new CheckBox(this);
+            cb.setTextColor(Color.WHITE);
+            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+            if (Prefs.isNavLike(pkg)) {
+                cb.setText(e.getValue() + " (всегда)");
+                cb.setChecked(true);
+                cb.setEnabled(false);
+            } else {
+                cb.setText(e.getValue());
+                cb.setChecked(chosen.contains(pkg));
+                cb.setOnCheckedChangeListener((b, checked) -> {
+                    if (checked) chosen.add(pkg);
+                    else chosen.remove(pkg);
+                });
+            }
+            box.addView(cb);
+        }
+
+        Button save = new Button(this);
+        save.setText("Готово");
+        save.setOnClickListener(v -> {
+            prefs.edit().putStringSet(Prefs.EXCLUDED, new HashSet<>(chosen)).apply();
+            dlg.dismiss();
+        });
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sp.topMargin = dp(20);
+        box.addView(save, sp);
+
+        dlg.setOnDismissListener(d -> hideSystemUi());
+        showDialogWindow(dlg, scroll);
     }
 
     // ---- Media ----
